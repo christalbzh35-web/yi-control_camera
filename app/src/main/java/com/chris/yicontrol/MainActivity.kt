@@ -6,12 +6,18 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.PlayerView
@@ -37,6 +43,7 @@ class MainActivity : ComponentActivity() {
         var recording by remember { mutableStateOf(false) }
         var preview by remember { mutableStateOf(false) }
         var files by remember { mutableStateOf(listOf<String>()) }
+        var info by remember { mutableStateOf("") }
 
         fun run(label: String, block: suspend () -> Unit) = scope.launch {
             status = "$label…"
@@ -63,13 +70,23 @@ class MainActivity : ComponentActivity() {
                             if (recording) cam.stopRecording() else cam.startRecording()
                             recording = !recording
                         }
-                    }) { Text(if (recording) "Stop" else "Enregistrer") }
+                    }) { Text(if (recording) "Stop" else "Vidéo") }
                     OutlinedButton(onClick = {
-                        if (!preview) run("Aperçu") { cam.startPreview(); preview = true } else preview = false
+                        if (!preview) run("Aperçu") {
+                            try { cam.startPreview() } catch (e: Exception) { status = "Aperçu : commande ignorée (${e.message})" }
+                            Thread.sleep(1500); preview = true
+                        } else preview = false
                     }) { Text(if (preview) "Masquer" else "Aperçu") }
                 }
-                if (preview) Preview()
-                Button(onClick = { run("Liste des fichiers") { files = cam.listFiles() } }) { Text("Galerie (carte SD)") }
+                if (preview) Preview { status = it }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { run("Liste des fichiers") { files = cam.listFiles() } }) { Text("Galerie") }
+                    OutlinedButton(onClick = { run("Réglages") { info = cam.settings().toString() } }) { Text("Réglages") }
+                }
+                if (info.isNotEmpty()) SelectionContainer {
+                    Text(info, fontSize = 10.sp, modifier = Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()))
+                }
+                if (files.isNotEmpty()) Text("${files.size} fichiers (récents en premier)")
                 LazyColumn(Modifier.weight(1f)) {
                     items(files) { f ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -83,17 +100,25 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    fun Preview() {
+    fun Preview(onMessage: (String) -> Unit) {
         val ctx = androidx.compose.ui.platform.LocalContext.current
         val player = remember {
             ExoPlayer.Builder(ctx).build().apply {
-                setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true)
+                setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(8000)
                     .createMediaSource(MediaItem.fromUri(CameraClient.RTSP)))
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        onMessage("Aperçu : erreur ${error.errorCodeName} ${error.cause?.message ?: ""}")
+                    }
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_READY) onMessage("Aperçu en cours")
+                    }
+                })
                 prepare(); playWhenReady = true
             }
         }
         DisposableEffect(Unit) { onDispose { player.release() } }
         AndroidView(factory = { PlayerView(it).apply { this.player = player; useController = false } },
-            modifier = Modifier.fillMaxWidth().height(220.dp))
+            modifier = Modifier.fillMaxWidth().height(240.dp))
     }
 }

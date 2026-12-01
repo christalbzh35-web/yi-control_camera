@@ -18,14 +18,14 @@ class CameraClient {
     companion object {
         const val IP = "192.168.42.1"
         const val RTSP = "rtsp://$IP/live"
-        // Codes de commande
+        const val GET_SETTINGS = 3
         const val START_SESSION = 257
         const val TAKE_PHOTO = 769
         const val REC_START = 513
         const val REC_STOP = 514
         const val VIEWFINDER = 259
+        val EXT = setOf("jpg", "jpeg", "mp4", "mov", "avi")
 
-        /** Force l'appli à utiliser le WiFi de la caméra (qui n'a pas d'internet). */
         fun bindToWifi(ctx: Context): Boolean {
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val net = cm.allNetworks.firstOrNull {
@@ -69,7 +69,7 @@ class CameraClient {
         val m = JSONObject().put("msg_id", id).put("token", token)
         if (param != null) m.put("param", param)
         socket!!.getOutputStream().apply { write(m.toString().toByteArray()); flush() }
-        while (true) { // ignore les notifications asynchrones (msg_id 7...)
+        while (true) {
             val r = readJson()
             if (r.optInt("msg_id") == id) return r
         }
@@ -79,11 +79,12 @@ class CameraClient {
     fun startRecording() = cmd(REC_START)
     fun stopRecording() = cmd(REC_STOP)
     fun startPreview() = cmd(VIEWFINDER, "none_force")
+    fun settings() = cmd(GET_SETTINGS)
 
     // ---------- Fichiers (HTTP) ----------
     private fun get(url: String): ByteArray {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 5000; c.readTimeout = 8000
+        c.connectTimeout = 5000; c.readTimeout = 10000
         return c.inputStream.use { it.readBytes() }
     }
 
@@ -92,22 +93,25 @@ class CameraClient {
         fun crawl(dir: String, depth: Int) {
             val html = String(get("http://$IP$dir"))
             Regex("href=\"([^\"]+)\"").findAll(html).map { it.groupValues[1] }.forEach { h ->
-                val path = if (h.startsWith("/")) h else dir + h
-                if (!path.startsWith("/DCIM/") || path.length <= dir.length) return@forEach
+                val path = when {
+                    h.startsWith("http") -> URL(h).path
+                    h.startsWith("/") -> h
+                    else -> dir + h
+                }
+                if (!path.startsWith("/DCIM/") || path.length <= dir.length || path == dir) return@forEach
                 when {
-                    h.endsWith("/") && depth < 2 -> crawl(path, depth + 1)
-                    path.substringAfterLast('.').lowercase() in setOf("jpg", "mp4", "mov") -> out += path
+                    path.endsWith("/") && depth < 3 -> crawl(path, depth + 1)
+                    path.substringAfterLast('.').lowercase() in EXT -> out += path
                 }
             }
         }
         crawl("/DCIM/", 0)
-        return out.sortedDescending()
+        return out.distinct().sortedDescending()
     }
 
-    /** Télécharge vers Téléchargements/YiControl. */
     fun download(ctx: Context, path: String) {
         val name = path.substringAfterLast('/')
-        val mime = if (name.endsWith(".jpg", true)) "image/jpeg" else "video/mp4"
+        val mime = if (name.endsWith(".jpg", true) || name.endsWith(".jpeg", true)) "image/jpeg" else "video/mp4"
         val v = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
             put(MediaStore.Downloads.MIME_TYPE, mime)
@@ -115,7 +119,7 @@ class CameraClient {
         }
         val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)!!
         val c = URL("http://$IP$path").openConnection() as HttpURLConnection
-        c.connectTimeout = 5000; c.readTimeout = 15000
+        c.connectTimeout = 5000; c.readTimeout = 30000
         c.inputStream.use { i -> ctx.contentResolver.openOutputStream(uri)!!.use { o -> i.copyTo(o) } }
     }
 }
