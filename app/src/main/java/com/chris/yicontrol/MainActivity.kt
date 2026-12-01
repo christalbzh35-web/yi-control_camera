@@ -1,8 +1,11 @@
 package com.chris.yicontrol
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -44,6 +48,7 @@ class MainActivity : ComponentActivity() {
         var preview by remember { mutableStateOf(false) }
         var files by remember { mutableStateOf(listOf<String>()) }
         var info by remember { mutableStateOf("") }
+        var photo by remember { mutableStateOf<Bitmap?>(null) }
 
         fun run(label: String, block: suspend () -> Unit) = scope.launch {
             status = "$label…"
@@ -51,7 +56,8 @@ class MainActivity : ComponentActivity() {
             catch (e: Exception) { status = "$label : erreur (${e.message})" }
         }
 
-        Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxSize().systemBarsPadding().padding(12.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Yi Control", style = MaterialTheme.typography.headlineSmall)
             Text(status, style = MaterialTheme.typography.bodyMedium)
 
@@ -64,7 +70,14 @@ class MainActivity : ComponentActivity() {
 
             if (connected) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { run("Photo") { cam.takePhoto() } }) { Text("Photo") }
+                    Button(onClick = {
+                        run("Photo") {
+                            val p = cam.takePhoto() ?: throw Exception("photo déclenchée, mais chemin non reçu")
+                            val b = cam.fetchBytes(p)
+                            photo = BitmapFactory.decodeByteArray(b, 0, b.size,
+                                BitmapFactory.Options().apply { inSampleSize = 4 })
+                        }
+                    }) { Text("Photo") }
                     Button(onClick = {
                         run(if (recording) "Arrêt vidéo" else "Début vidéo") {
                             if (recording) cam.stopRecording() else cam.startRecording()
@@ -79,20 +92,23 @@ class MainActivity : ComponentActivity() {
                     }) { Text(if (preview) "Masquer" else "Aperçu") }
                 }
                 if (preview) Preview { status = it }
+                photo?.let { bmp ->
+                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "Dernière photo",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp))
+                    OutlinedButton(onClick = {
+                        run("Sauvegarde") { cam.download(this@MainActivity, cam.lastPhotoPath!!) }
+                    }) { Text("Enregistrer cette photo (Téléchargements/YiControl)") }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { run("Liste des fichiers") { files = cam.listFiles() } }) { Text("Galerie") }
-                    OutlinedButton(onClick = { run("Réglages") { info = cam.settings().toString() } }) { Text("Réglages") }
+                    OutlinedButton(onClick = { run("Diagnostic") { info = cam.diagnostic() } }) { Text("Diagnostic") }
                 }
-                if (info.isNotEmpty()) SelectionContainer {
-                    Text(info, fontSize = 10.sp, modifier = Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()))
-                }
+                if (info.isNotEmpty()) SelectionContainer { Text(info, fontSize = 10.sp) }
                 if (files.isNotEmpty()) Text("${files.size} fichiers (récents en premier)")
-                LazyColumn(Modifier.weight(1f)) {
-                    items(files) { f ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(f.removePrefix("/DCIM/"), Modifier.weight(1f))
-                            TextButton(onClick = { run("Téléchargement") { cam.download(this@MainActivity, f) } }) { Text("Télécharger") }
-                        }
+                files.forEach { f ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(f.removePrefix("/DCIM/"), Modifier.weight(1f))
+                        TextButton(onClick = { run("Téléchargement") { cam.download(this@MainActivity, f) } }) { Text("Télécharger") }
                     }
                 }
             }
@@ -104,7 +120,7 @@ class MainActivity : ComponentActivity() {
         val ctx = androidx.compose.ui.platform.LocalContext.current
         val player = remember {
             ExoPlayer.Builder(ctx).build().apply {
-                setMediaSource(RtspMediaSource.Factory().setForceUseRtpTcp(true).setTimeoutMs(8000)
+                setMediaSource(RtspMediaSource.Factory().setTimeoutMs(8000)
                     .createMediaSource(MediaItem.fromUri(CameraClient.RTSP)))
                 addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {

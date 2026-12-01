@@ -11,6 +11,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URL
 
 /** Protocole des caméras Yi (Ambarella) : JSON sur TCP 7878, fichiers en HTTP. */
@@ -37,6 +38,7 @@ class CameraClient {
 
     private var socket: Socket? = null
     private var token = 0
+    var lastPhotoPath: String? = null
 
     fun connect() {
         close()
@@ -64,18 +66,43 @@ class CameraClient {
         }
     }
 
-    @Synchronized
-    fun cmd(id: Int, param: String? = null): JSONObject {
+    private fun write(id: Int, param: String?) {
         val m = JSONObject().put("msg_id", id).put("token", token)
         if (param != null) m.put("param", param)
         socket!!.getOutputStream().apply { write(m.toString().toByteArray()); flush() }
+    }
+
+    @Synchronized
+    fun cmd(id: Int, param: String? = null): JSONObject {
+        write(id, param)
         while (true) {
             val r = readJson()
             if (r.optInt("msg_id") == id) return r
         }
     }
 
-    fun takePhoto() = cmd(TAKE_PHOTO)
+    /** Déclenche la photo et attend l'événement « photo_taken » qui donne le chemin du fichier. */
+    @Synchronized
+    fun takePhoto(): String? {
+        write(TAKE_PHOTO, null)
+        var path: String? = null
+        val s = socket!!
+        val old = s.soTimeout
+        s.soTimeout = 5000
+        try {
+            while (true) {
+                val r = readJson()
+                if (r.optString("type") == "photo_taken") { path = toHttpPath(r.optString("param")); break }
+            }
+        } catch (_: SocketTimeoutException) {
+        } finally { s.soTimeout = old }
+        lastPhotoPath = path
+        return path
+    }
+
+    private fun toHttpPath(p: String) =
+        if (p.startsWith("/tmp/fuse_d/")) "/" + p.removePrefix("/tmp/fuse_d/") else p
+
     fun startRecording() = cmd(REC_START)
     fun stopRecording() = cmd(REC_STOP)
     fun startPreview() = cmd(VIEWFINDER, "none_force")
@@ -84,9 +111,11 @@ class CameraClient {
     // ---------- Fichiers (HTTP) ----------
     private fun get(url: String): ByteArray {
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 5000; c.readTimeout = 10000
+        c.connectTimeout = 5000; c.readTimeout = 15000
         return c.inputStream.use { it.readBytes() }
     }
+
+    fun fetchBytes(path: String): ByteArray = get("http://$IP$path")
 
     fun listFiles(): List<String> {
         val out = mutableListOf<String>()
@@ -121,5 +150,40 @@ class CameraClient {
         val c = URL("http://$IP$path").openConnection() as HttpURLConnection
         c.connectTimeout = 5000; c.readTimeout = 30000
         c.inputStream.use { i -> ctx.contentResolver.openOutputStream(uri)!!.use { o -> i.copyTo(o) } }
+    }
+
+    /** Rapport complet pour dépanner : une seule fois, à copier-coller. */
+    fun diagnostic(): String {
+        val sb = StringBuilder()
+        fun line(s: String) { sb.appendLine(s) }
+        try {
+            val r = settings()
+            line("[Réglages] rval=${r.optInt("rval")}")
+            val arr = r.optJSONArray("param")
+            val all = mutableListOf<String>()
+            if (arr != null) for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i); val k = o.keys().next(); all += "$k=${o.optString(k)}"
+            }
+            line(all.joinToString("; "))
+        } catch (e: Exception) { line("[Réglages] ERREUR ${e.message}") }
+        try {
+            line("[Aperçu 259] " + cmd(VIEWFINDER, "none_force"))
+        } catch (e: Exception) { line("[Aperçu 259] ERREUR ${e.message}") }
+        try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(IP, 554), 3000); s.soTimeout = 3000
+                s.getOutputStream().write(
+                    "DESCRIBE $RTSP RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n".toByteArray())
+                val buf = ByteArray(2048); val n = s.getInputStream().read(buf)
+                line("[RTSP DESCRIBE] " + String(buf, 0, maxOf(n, 0)).replace("\r", "").take(500).replace("\n", " | "))
+            }
+        } catch (e: Exception) { line("[RTSP DESCRIBE] ERREUR ${e.message}") }
+        try {
+            val html = String(get("http://$IP/DCIM/"))
+            line("[HTTP /DCIM/] ${html.length} octets : " + html.take(200).replace("\n", " "))
+            val f = listFiles()
+            line("[Fichiers] ${f.size} trouvés, exemples : ${f.take(3)}")
+        } catch (e: Exception) { line("[HTTP/Fichiers] ERREUR ${e.message}") }
+        return sb.toString()
     }
 }
