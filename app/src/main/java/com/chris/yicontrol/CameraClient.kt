@@ -108,6 +108,36 @@ class CameraClient {
     fun startPreview() = cmd(VIEWFINDER, "none_force")
     fun settings() = cmd(GET_SETTINGS)
 
+    fun getSetting(name: String): String? {
+        val arr = settings().optJSONArray("param") ?: return null
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            if (o.has(name)) return o.optString(name)
+        }
+        return null
+    }
+
+    /** Modifie un réglage (msg_id 2, documenté : {"msg_id":2,"type":...,"param":...}). */
+    @Synchronized
+    fun setSetting(type: String, param: String): JSONObject {
+        val m = JSONObject().put("msg_id", 2).put("token", token).put("type", type).put("param", param)
+        socket!!.getOutputStream().apply { write(m.toString().toByteArray()); flush() }
+        while (true) {
+            val r = readJson()
+            if (r.optInt("msg_id") == 2) {
+                if (r.optInt("rval", 0) != 0) throw IOException("réglage refusé : $r")
+                return r
+            }
+        }
+    }
+
+    /** Met l'horloge de la caméra à l'heure du téléphone (dates des fichiers correctes). */
+    fun syncClock() {
+        val now = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date())
+        setSetting("camera_clock", now)
+    }
+
     // ---------- Fichiers (HTTP) ----------
     private fun get(url: String): ByteArray {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -135,7 +165,9 @@ class CameraClient {
             }
         }
         crawl("/DCIM/", 0)
-        return out.distinct().sortedDescending()
+        // Tri par nom de fichier (YDXJ0303...) : plus fiable que la date, l'horloge de la caméra étant souvent fausse.
+        return out.distinct().sortedWith(
+            compareByDescending<String> { it.substringAfterLast('/') }.thenByDescending { it })
     }
 
     fun download(ctx: Context, path: String) {
@@ -179,8 +211,14 @@ class CameraClient {
             }
         } catch (e: Exception) { line("[RTSP DESCRIBE] ERREUR ${e.message}") }
         try {
-            val html = String(get("http://$IP/DCIM/"))
-            line("[HTTP /DCIM/] ${html.length} octets : " + html.take(200).replace("\n", " "))
+            fun dump(dir: String, depth: Int) {
+                val html = String(get("http://$IP$dir"))
+                val links = Regex("href=\"([^\"]+)\"").findAll(html).map { it.groupValues[1] }.toList()
+                line("[HTTP $dir] ${links.size} liens : " + links.take(12).joinToString(" , "))
+                if (depth < 2) links.filter { it.endsWith("/") && !it.startsWith("..") && it != "/" }
+                    .forEach { l -> val p = if (l.startsWith("/")) l else dir + l; if (p != dir && p.startsWith("/DCIM/")) dump(p, depth + 1) }
+            }
+            dump("/DCIM/", 0)
             val f = listFiles()
             line("[Fichiers] ${f.size} trouvés, exemples : ${f.take(3)}")
         } catch (e: Exception) { line("[HTTP/Fichiers] ERREUR ${e.message}") }
