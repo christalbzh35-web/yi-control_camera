@@ -198,6 +198,12 @@ class CameraClient {
             }
             line(all.joinToString("; "))
         } catch (e: Exception) { line("[Réglages] ERREUR ${e.message}") }
+        // Options autorisées de quelques réglages (msg_id 9) : valeurs possibles et droit de modification.
+        for (n in listOf("warp_enable", "fov", "video_resolution", "photo_size")) {
+            try {
+                line("[Options $n] " + cmd(9, n))
+            } catch (e: Exception) { line("[Options $n] ERREUR ${e.message}") }
+        }
         try {
             line("[Aperçu 259] " + cmd(VIEWFINDER, "none_force"))
         } catch (e: Exception) { line("[Aperçu 259] ERREUR ${e.message}") }
