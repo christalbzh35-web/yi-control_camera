@@ -32,6 +32,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// Yi 4K : le champ de vision photo est lié à la taille de la photo (options lues sur la caméra).
+private const val PHOTO_LARGE = "12MP (4000x3000 4:3) fov:w"
+private const val PHOTO_MOYEN = "7MP (3008x2256 4:3) fov:m"
+
 class MainActivity : ComponentActivity() {
     private val cam = CameraClient()
 
@@ -63,6 +67,8 @@ class MainActivity : ComponentActivity() {
         var info by remember { mutableStateOf("") }
         var photo by remember { mutableStateOf<Bitmap?>(null) }
         var warp by remember { mutableStateOf<Boolean?>(null) }
+        var hasFov by remember { mutableStateOf(false) }
+        var photoSize by remember { mutableStateOf<String?>(null) }
         var player by remember { mutableStateOf<ExoPlayer?>(null) }
 
         fun run(label: String, block: suspend () -> Unit) = scope.launch {
@@ -129,6 +135,23 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        @Composable
+        fun FovButton() {
+            if (hasFov) {
+                val moyen = photoSize?.endsWith("fov:m") == true
+                OutlinedButton(onClick = {
+                    run("Champ de vision photo") {
+                        val cible = if (moyen) PHOTO_LARGE else PHOTO_MOYEN
+                        cam.setSetting("photo_size", cible)
+                        photoSize = cam.readAll()["photo_size"]
+                        if (photoSize != cible) throw Exception("la caméra indique « $photoSize »")
+                    }
+                }, Modifier.fillMaxWidth()) {
+                    Text("Photo : champ " + (if (moyen) "moyen (7 MP)" else "large (12 MP)"))
+                }
+            }
+        }
+
         val p = player
         if (landscape && connected && p != null) {
             Row(Modifier.fillMaxSize().systemBarsPadding().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -137,6 +160,7 @@ class MainActivity : ComponentActivity() {
                     Text(status, fontSize = 12.sp)
                     CaptureButtons()
                     WarpSwitch()
+                    FovButton()
                 }
             }
         } else {
@@ -149,7 +173,10 @@ class MainActivity : ComponentActivity() {
                         if (!CameraClient.bindToWifi(ctx)) throw Exception("WiFi introuvable")
                         cam.connect(); connected = true
                         try { cam.syncClock() } catch (_: Exception) {}
-                        warp = cam.getSetting("warp_enable") == "on"
+                        val all = cam.readAll()
+                        warp = all["warp_enable"] == "on"
+                        hasFov = all.containsKey("fov")
+                        photoSize = all["photo_size"]
                     }
                 }, Modifier.fillMaxWidth()) { Text(if (connected) "Reconnecter" else "Connecter") }
 
@@ -157,6 +184,7 @@ class MainActivity : ComponentActivity() {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { CaptureButtons() }
                     if (p != null) PreviewBox(p, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                     WarpSwitch()
+                    FovButton()
                     photo?.let { bmp ->
                         Image(bitmap = bmp.asImageBitmap(), contentDescription = "Dernière photo",
                             modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp))

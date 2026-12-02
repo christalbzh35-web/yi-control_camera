@@ -131,6 +131,18 @@ class CameraClient {
         }
     }
 
+    /** Tous les réglages en une seule lecture : nom -> valeur. */
+    fun readAll(): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        val arr = settings().optJSONArray("param") ?: return out
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val k = o.keys().next()
+            out[k] = o.optString(k)
+        }
+        return out
+    }
+
     /** Met l'horloge de la caméra à l'heure du téléphone (dates des fichiers correctes). */
     fun syncClock() {
         val now = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
