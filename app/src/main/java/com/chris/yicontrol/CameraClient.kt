@@ -40,6 +40,9 @@ class CameraClient {
     private var token = 0
     var lastPhotoPath: String? = null
 
+    /** Niveau de batterie en %, mis à jour par les évènements de la caméra (null = inconnu). */
+    @Volatile var battery: Int? = null
+
     fun connect() {
         close()
         val s = Socket()
@@ -62,7 +65,14 @@ class CameraClient {
             if (c < 0) throw IOException("Connexion fermée")
             sb.append(c.toChar())
             if (c == '{'.code) depth++
-            else if (c == '}'.code && --depth == 0) return JSONObject(sb.toString())
+            else if (c == '}'.code && --depth == 0) return JSONObject(sb.toString()).also { noteEvent(it) }
+        }
+    }
+
+    /** Évènements spontanés de la caméra : {"msg_id":7,"type":"battery","param":"87"}. */
+    private fun noteEvent(r: JSONObject) {
+        if (r.optInt("msg_id") == 7 && r.optString("type") in setOf("battery", "adapter")) {
+            r.optString("param").toIntOrNull()?.let { battery = it }
         }
     }
 
@@ -129,6 +139,25 @@ class CameraClient {
                 return r
             }
         }
+    }
+
+    /** Valeurs autorisées d'un réglage, telles que la caméra les annonce (msg_id 9). */
+    fun optionsOf(name: String): List<String> = try {
+        val a = cmd(9, name).optJSONArray("options")
+        if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
+    } catch (_: Exception) { emptyList() }
+
+    /** Interroge la batterie (essai court : si la caméra ne répond pas, on garde la dernière valeur connue). */
+    @Synchronized
+    fun readBattery(): Int? {
+        val s = socket ?: return battery
+        val old = s.soTimeout
+        s.soTimeout = 1500
+        try {
+            cmd(13).optString("param").toIntOrNull()?.let { battery = it }
+        } catch (_: Exception) {
+        } finally { s.soTimeout = old }
+        return battery
     }
 
     /** Tous les réglages en une seule lecture : nom -> valeur. */
